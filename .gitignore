@@ -26,5 +26,15 @@ Thumbs.db
 .env
 .env.*
 
+.claude
 
-
+data/
+models/
+cache/
+ml-latest-small/
+mrec/data/
+__pycache__/
+*.pt
+*.npy
+*.parquet
+*.sqlite

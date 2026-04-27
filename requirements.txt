@@ -4,6 +4,7 @@ numpy>=1.24
 matplotlib>=3.7
 seaborn>=0.12
 tqdm>=4.65
+pyarrow>=14.0
 
 # RL environments
 gymnasium>=0.29
@@ -16,3 +17,12 @@ scipy>=1.10
 
 # deep RL
 torch>=2.0
+
+# tmdb + dotenv
+requests>=2.31
+python-dotenv>=1.0
+
+# backend (only needed if running the UI)
+fastapi>=0.111
+uvicorn[standard]>=0.30
+pydantic>=2.6
