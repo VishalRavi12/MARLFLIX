@@ -92,7 +92,9 @@ class MAPPO:
         gamma: float = 0.99,
         gae_lambda: float = 0.95,
         clip: float = 0.2,
-        ent_coef: float = 0.02,
+        ent_coef: float = 0.05,
+        ent_coef_min: float = 0.01,
+        ent_coef_decay: float = 0.995,
         vf_coef: float = 0.5,
         epochs: int = 4,
         batch_size: int = 256,
@@ -106,6 +108,8 @@ class MAPPO:
         self.gae_lambda = gae_lambda
         self.clip = clip
         self.ent_coef = ent_coef
+        self.ent_coef_min = ent_coef_min
+        self.ent_coef_decay = ent_coef_decay
         self.vf_coef = vf_coef
         self.epochs = epochs
         self.batch_size = batch_size
@@ -223,6 +227,9 @@ class MAPPO:
         n_updates = max(1, self.epochs * (n // self.batch_size + 1))
         for k in ("actor_loss", "critic_loss", "entropy"):
             info[k] /= n_updates
+        # decay entropy bonus toward the floor (slow exploration shrink)
+        self.ent_coef = max(self.ent_coef_min, self.ent_coef * self.ent_coef_decay)
+        info["ent_coef"] = self.ent_coef
         return info
 
     def save(self, path: str):

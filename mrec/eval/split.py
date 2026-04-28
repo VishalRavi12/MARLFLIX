@@ -18,7 +18,17 @@ def build_eval_users(
     min_relevant: int = 5,
     max_users: int | None = None,
     seed: int = 0,
+    cold_start: bool = False,
+    cold_history_max: int = 4,
 ) -> list[dict]:
+    """Build per-user (history, relevant) splits.
+
+    cold_start=True overrides min_history/train_frac to simulate a brand-new user:
+      * keep at most ``cold_history_max`` items as history (random from earliest ratings)
+      * the rest of the user's ratings >= relevance_cutoff form the relevance set
+    This is the regime where MARL methods are *expected* to win, since SVD has
+    almost no user history to factorize on.
+    """
     rng = np.random.default_rng(seed)
     out = []
     grouped = ratings.sort_values(["userId", "timestamp"]).groupby("userId", sort=False)
@@ -28,11 +38,20 @@ def build_eval_users(
 
     for uid in user_ids:
         group = grouped.get_group(uid)
-        if len(group) < min_history:
-            continue
-        split = int(len(group) * train_frac)
-        train_part = group.iloc[:split]
-        test_part = group.iloc[split:]
+
+        if cold_start:
+            # need at least cold_history_max + min_relevant ratings to form a split
+            if len(group) < cold_history_max + min_relevant:
+                continue
+            train_part = group.iloc[:cold_history_max]
+            test_part = group.iloc[cold_history_max:]
+        else:
+            if len(group) < min_history:
+                continue
+            split = int(len(group) * train_frac)
+            train_part = group.iloc[:split]
+            test_part = group.iloc[split:]
+
         history = set(int(x) for x in train_part["idx"].values)
         relevant = set(int(x) for x in test_part[test_part["rating"] >= relevance_cutoff]["idx"].values)
         if len(relevant) < min_relevant:

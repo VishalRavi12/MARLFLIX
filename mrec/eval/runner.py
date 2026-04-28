@@ -34,6 +34,18 @@ def _user_vec(embeds: np.ndarray, watched: list[int]) -> np.ndarray:
     return (v / n) if n > 0 else v
 
 
+def _user_genre_pref(genre_mat: np.ndarray, watched: list[int]) -> np.ndarray:
+    """Aggregate the user's watched-movie genres into a normalized preference
+    vector. Mirrors how MovieRecEnv._blend_pref evolves the agent's prefs at
+    training time, so synthetic eval-time states match the training distribution."""
+    n_genres = genre_mat.shape[1]
+    if not watched:
+        return np.zeros(n_genres, dtype=np.float32)
+    v = genre_mat[np.asarray(watched)].mean(axis=0).astype(np.float32)
+    mx = float(v.max())
+    return (v / mx) if mx > 0 else v
+
+
 def random_recs(rng: np.random.Generator, n_items: int, exclude: set[int], k: int) -> list[int]:
     pool = [i for i in range(n_items) if i not in exclude]
     rng.shuffle(pool)
@@ -62,14 +74,17 @@ def dqn_recs(env, agent, embeds, watched: list[int], exclude: set[int], k: int) 
     encodes the user's watched movies."""
     import torch
     user_vec = _user_vec(embeds, watched)
+    user_gpref = _user_genre_pref(env.genre_mat, watched)
     n = env.n_movies
     pool = env.pool_idx
     genre_mat = env.genre_mat[pool]
+    genre_pref = np.tile(user_gpref, (n, 1)).astype(np.float32)
     history = np.tile(user_vec.astype(np.float32), (n, 1)) if env.embed_dim else np.zeros((n, 0), dtype=np.float32)
     scalars = np.zeros((n, 6), dtype=np.float32)
     scalars[:, 3] = env.avg_ratings[pool] / 5.0
     scalars[:, 4] = env.popularity[pool]
-    obs = np.concatenate([np.zeros((n, env.n_genres), dtype=np.float32), genre_mat, history, scalars], axis=1).astype(np.float32)
+    scalars[:, 5] = 1.0 if watched else 0.0           # rewatch_avail
+    obs = np.concatenate([genre_pref, genre_mat, history, scalars], axis=1).astype(np.float32)
     with torch.no_grad():
         q = agent.online(torch.as_tensor(obs, device=agent.device)).cpu().numpy()
     score = q[:, 0] + 0.5 * q[:, 2]
@@ -89,17 +104,18 @@ def mappo_recs(env, mappo, embeds, watched: list[int], persona: str, exclude: se
     """Use the *actor's* WATCH-action probability under each candidate state as the score."""
     import torch
     user_vec = _user_vec(embeds, watched)
+    user_gpref = _user_genre_pref(env.genre_mat, watched)
     n = env.n_movies
     pool = env.pool_idx
     genre_mat = env.genre_mat[pool]
+    genre_pref = np.tile(user_gpref, (n, 1)).astype(np.float32)
     history = np.tile(user_vec.astype(np.float32), (n, 1)) if env.embed_dim else np.zeros((n, 0), dtype=np.float32)
     scalars = np.zeros((n, 6), dtype=np.float32)
     scalars[:, 3] = env.avg_ratings[pool] / 5.0
     scalars[:, 4] = env.popularity[pool]
+    scalars[:, 5] = 1.0 if watched else 0.0
     social = np.zeros((n, 4), dtype=np.float32)
-    obs = np.concatenate(
-        [np.zeros((n, env.n_genres), dtype=np.float32), genre_mat, history, scalars, social], axis=1
-    ).astype(np.float32)
+    obs = np.concatenate([genre_pref, genre_mat, history, scalars, social], axis=1).astype(np.float32)
     pid = mappo.persona_to_idx[persona]
     oh = torch.zeros(n, len(mappo.agent_names), device=mappo.device)
     oh[:, pid] = 1.0
@@ -122,17 +138,18 @@ def mappo_recs(env, mappo, embeds, watched: list[int], persona: str, exclude: se
 def qmix_recs(env, qmix_agent, embeds, watched: list[int], persona: str, exclude: set[int], k: int) -> list[int]:
     import torch
     user_vec = _user_vec(embeds, watched)
+    user_gpref = _user_genre_pref(env.genre_mat, watched)
     n = env.n_movies
     pool = env.pool_idx
     genre_mat = env.genre_mat[pool]
+    genre_pref = np.tile(user_gpref, (n, 1)).astype(np.float32)
     history = np.tile(user_vec.astype(np.float32), (n, 1)) if env.embed_dim else np.zeros((n, 0), dtype=np.float32)
     scalars = np.zeros((n, 6), dtype=np.float32)
     scalars[:, 3] = env.avg_ratings[pool] / 5.0
     scalars[:, 4] = env.popularity[pool]
+    scalars[:, 5] = 1.0 if watched else 0.0
     social = np.zeros((n, 4), dtype=np.float32)
-    obs = np.concatenate(
-        [np.zeros((n, env.n_genres), dtype=np.float32), genre_mat, history, scalars, social], axis=1
-    ).astype(np.float32)
+    obs = np.concatenate([genre_pref, genre_mat, history, scalars, social], axis=1).astype(np.float32)
     pid = qmix_agent.persona_to_idx[persona]
     oh = torch.zeros(n, qmix_agent.n_agents, device=qmix_agent.device)
     oh[:, pid] = 1.0
