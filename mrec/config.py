@@ -32,13 +32,9 @@ TMDB_PARQUET = PARQUET_DIR / "tmdb_metadata.parquet"
 ML25M_URL = "https://files.grouplens.org/datasets/movielens/ml-25m.zip"
 
 DEFAULT_EMBED_DIM = 64
-# Set DEFAULT_TOP_N_DEEP to 60000 (effectively no cap) and DEFAULT_MIN_RATINGS to 5
-# to use the full ml-25m catalog. With min_ratings=5 you keep ~28K real movies and
-# drop the noisy long tail (~33K movies with <5 ratings each). Use min_ratings=1
-# to keep all 62K including the noisy tail.
-DEFAULT_TOP_N_DEEP = 60000
+DEFAULT_TOP_N_DEEP = 5000
 DEFAULT_TOP_N_TABULAR = 200
-DEFAULT_MIN_RATINGS = 5
+DEFAULT_MIN_RATINGS = 50
 
 EXPECTED_GENRES = [
     "Action", "Adventure", "Animation", "Children", "Comedy", "Crime",
