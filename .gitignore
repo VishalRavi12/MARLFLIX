@@ -32,9 +32,17 @@ data/
 models/
 cache/
 ml-latest-small/
-mrec/data/
+artifacts/*.json
+artifacts/*.parquet
+artifacts/*.csv
 __pycache__/
 *.pt
 *.npy
 *.parquet
 *.sqlite
+
+# frontend
+frontend/node_modules/
+frontend/.next/
+frontend/out/
+backend.log
