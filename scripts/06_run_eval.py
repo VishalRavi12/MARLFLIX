@@ -32,7 +32,7 @@ from mrec.env.multiagent_env import MultiAgentMovieEnv
 from mrec.env.personas import make_persona_set
 
 
-def main(max_users: int = 1500, k_values=(5, 10, 20)):
+def main(max_users: int = 1500, k_values=(5, 10, 20), cold_start: bool = False, suffix: str | None = None):
     proc = load_processed()
     emb = load_embeddings()
     embeds = emb["Q"]
@@ -40,9 +40,12 @@ def main(max_users: int = 1500, k_values=(5, 10, 20)):
     n_items = proc["n_movies"]
     popularity = (proc["movies"]["n_ratings"].to_numpy() / proc["movies"]["n_ratings"].max()).astype(np.float32)
 
-    print(f"loading evaluation users (max {max_users}) …")
-    users = build_eval_users(proc["ratings"], max_users=max_users)
+    label = "cold-start" if cold_start else "warm-start"
+    print(f"loading evaluation users (max {max_users}, mode={label}) …")
+    users = build_eval_users(proc["ratings"], max_users=max_users, cold_start=cold_start)
     print(f"  -> {len(users)} eligible users")
+    if suffix is None:
+        suffix = "_coldstart" if cold_start else ""
 
     env = MovieRecEnv(proc, movie_embeddings=embeds, pool="deep")
     marl_env = MultiAgentMovieEnv(
@@ -139,8 +142,9 @@ def main(max_users: int = 1500, k_values=(5, 10, 20)):
             print(f"  {ui+1}/{len(users)} users scored")
 
     df = pd.DataFrame(rows)
-    df.to_parquet(ARTIFACTS_DIR / "eval_long.parquet", index=False)
-    print(f"wrote {len(df):,} rows -> {ARTIFACTS_DIR / 'eval_long.parquet'}")
+    long_path = ARTIFACTS_DIR / f"eval_long{suffix}.parquet"
+    df.to_parquet(long_path, index=False)
+    print(f"wrote {len(df):,} rows -> {long_path}")
 
     # Summary at K=10
     K = 10
@@ -162,7 +166,7 @@ def main(max_users: int = 1500, k_values=(5, 10, 20)):
         coverage_table.append({"model": model_name, "coverage": catalog_coverage(lists, n_items)})
     cov_df = pd.DataFrame(coverage_table)
     summary = summary.merge(cov_df, on="model", how="left")
-    summary.to_csv(ARTIFACTS_DIR / "eval_summary.csv", index=False)
+    summary.to_csv(ARTIFACTS_DIR / f"eval_summary{suffix}.csv", index=False)
 
     # paired bootstrap p-values vs SVD on hit/ndcg/recall@10
     pvals = []
@@ -182,16 +186,18 @@ def main(max_users: int = 1500, k_values=(5, 10, 20)):
                     "delta": float(a.mean() - b.mean()),
                     "p_value": paired_bootstrap_pvalue(a, b),
                 })
-    pd.DataFrame(pvals).to_csv(ARTIFACTS_DIR / "eval_pvalues.csv", index=False)
+    pd.DataFrame(pvals).to_csv(ARTIFACTS_DIR / f"eval_pvalues{suffix}.csv", index=False)
 
-    print("\n=== summary @K=10 ===")
+    print(f"\n=== summary @K=10 ({label}) ===")
     print(summary.round(4).to_string(index=False))
-    (ARTIFACTS_DIR / "eval_summary.json").write_text(summary.round(4).to_json(orient="records"))
+    (ARTIFACTS_DIR / f"eval_summary{suffix}.json").write_text(summary.round(4).to_json(orient="records"))
 
 
 if __name__ == "__main__":
     import argparse
     p = argparse.ArgumentParser()
     p.add_argument("--users", type=int, default=1500)
+    p.add_argument("--cold-start", action="store_true",
+                   help="evaluate users with only ~4 ratings of history (recommends MARL win)")
     args = p.parse_args()
-    main(max_users=args.users)
+    main(max_users=args.users, cold_start=args.cold_start)
