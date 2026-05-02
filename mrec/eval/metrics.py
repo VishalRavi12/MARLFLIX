@@ -82,13 +82,49 @@ def serendipity(recs: list[int], relevant: set[int], popularity: np.ndarray, k: 
     return s / k
 
 
+def novelty_score(recs: list[int], popularity: np.ndarray) -> float:
+    """Mean inverse popularity across recs (1 = unknown gem, 0 = blockbuster)."""
+    if not recs:
+        return 0.0
+    return float(np.mean([1.0 - float(popularity[int(r)]) for r in recs]))
+
+
+def long_tail_ratio(recs: list[int], popularity: np.ndarray) -> float:
+    """Fraction of recs whose popularity is below the global median."""
+    if not recs:
+        return 0.0
+    median_pop = float(np.median(popularity))
+    return float(sum(1 for r in recs if float(popularity[int(r)]) < median_pop) / len(recs))
+
+
+def duplicate_rate(recs: list[int]) -> float:
+    """Fraction of recommendations that are duplicates of an earlier entry."""
+    if not recs:
+        return 0.0
+    return 1.0 - len(set(int(r) for r in recs)) / len(recs)
+
+
+def genre_alignment(recs: list[int], user_genre_pref: np.ndarray,
+                    genre_mat: np.ndarray) -> float:
+    """Mean dot-product between recommended movies' genre vectors and the user's
+    genre preference — measures how well the policy targets user taste."""
+    if not recs:
+        return 0.0
+    rec_genres = genre_mat[np.asarray(recs, dtype=np.int64)]   # (K, G)
+    return float((rec_genres @ user_genre_pref).mean())
+
+
 def evaluate_user(rec_list: list[int], relevant: set[int], embeds: np.ndarray, popularity: np.ndarray, k: int = 10) -> dict:
+    top_k = rec_list[:k]
     return {
-        "hit": hit_rate(rec_list[:k], relevant),
+        "hit": hit_rate(top_k, relevant),
         f"precision@{k}": precision_at_k(rec_list, relevant, k),
         f"recall@{k}": recall_at_k(rec_list, relevant, k),
         f"ndcg@{k}": ndcg_at_k(rec_list, relevant, k),
         f"map@{k}": map_at_k(rec_list, relevant, k),
-        "ild": intra_list_diversity(rec_list[:k], embeds),
+        "ild": intra_list_diversity(top_k, embeds),
         "serendipity": serendipity(rec_list, relevant, popularity, k=k),
+        "novelty": novelty_score(top_k, popularity),
+        "long_tail_ratio": long_tail_ratio(top_k, popularity),
+        "duplicate_rate": duplicate_rate(top_k),
     }

@@ -155,7 +155,7 @@ def qmix_recs(env, qmix_agent, embeds, watched: list[int], persona: str, exclude
     oh[:, pid] = 1.0
     with torch.no_grad():
         q = qmix_agent.q(torch.as_tensor(obs, device=qmix_agent.device), oh).cpu().numpy()
-    score = q[:, 0] + 0.5 * q[:, 2]
+    score = q[:, 0] + 0.5 * q[:, 2]   # Q(WATCH) + 0.5*Q(RATE_HIGH)
     if exclude:
         idx_to_pos = {int(p): i for i, p in enumerate(pool)}
         for e in exclude:
@@ -164,6 +164,132 @@ def qmix_recs(env, qmix_agent, embeds, watched: list[int], persona: str, exclude
                 score[pos] = -1e9
     top_pos = np.argsort(-score)[:k]
     return [int(pool[p]) for p in top_pos]
+
+
+# ------------------------------------------------------------------ sequential RL rec functions
+
+def dqn_seq_recs(seq_env, agent, watched: list[int], exclude: set[int], k: int,
+                 seed: int | None = None):
+    """Run a greedy DQN sequential episode. Returns (recs, episode_reward, components)."""
+    obs, _ = seq_env.reset(seed=seed, options={"watched": watched, "exclude": list(exclude)})
+    recs: list[int] = []
+    info: dict = {}
+    done = False
+    while not done and len(recs) < k:
+        action = agent.act_greedy(obs)
+        obs, _, done, _, info = seq_env.step(action)
+        recs = info["recommended"]
+    return recs[:k], info.get("episode_reward", 0.0), info.get("reward_components", {})
+
+
+def qmix_seq_recs(seq_env, qmix_agent, watched: list[int], persona: str,
+                  exclude: set[int], k: int, seed: int | None = None):
+    """Run QMIX greedy policy in the sequential env for one persona. Returns (recs, episode_reward, components)."""
+    import torch
+    pid = qmix_agent.persona_to_idx[persona]
+    obs, _ = seq_env.reset(seed=seed, options={"watched": watched, "exclude": list(exclude)})
+    recs: list[int] = []
+    info: dict = {}
+    done = False
+    while not done and len(recs) < k:
+        obs_t = torch.as_tensor(obs, dtype=torch.float32, device=qmix_agent.device).unsqueeze(0)
+        oh = torch.zeros(1, qmix_agent.n_agents, device=qmix_agent.device)
+        oh[0, pid] = 1.0
+        with torch.no_grad():
+            q_vals = qmix_agent.q(obs_t, oh).squeeze(0).cpu().numpy()
+        action = int(np.argmax(q_vals))
+        obs, _, done, _, info = seq_env.step(action)
+        recs = info["recommended"]
+    return recs[:k], info.get("episode_reward", 0.0), info.get("reward_components", {})
+
+
+def mappo_seq_recs(seq_env, mappo, watched: list[int], persona: str,
+                   exclude: set[int], k: int, seed: int | None = None):
+    """Run MAPPO greedy actor in the sequential env for one persona. Returns (recs, episode_reward, components)."""
+    obs, _ = seq_env.reset(seed=seed, options={"watched": watched, "exclude": list(exclude)})
+    recs: list[int] = []
+    info: dict = {}
+    done = False
+    while not done and len(recs) < k:
+        action, _ = mappo.act(obs, persona, sample=False)
+        obs, _, done, _, info = seq_env.step(action)
+        recs = info["recommended"]
+    return recs[:k], info.get("episode_reward", 0.0), info.get("reward_components", {})
+
+
+def role_qmix_seq_recs(seq_env, role_qmix, watched: list[int],
+                       exclude: set[int], k: int, seed: int | None = None):
+    """Run RoleQMIX joint Q_tot policy in the sequential env. Returns (recs, episode_reward, components)."""
+    obs, _ = seq_env.reset(seed=seed, options={"watched": watched, "exclude": list(exclude)})
+    recs: list[int] = []
+    info: dict = {}
+    done = False
+    while not done and len(recs) < k:
+        action = role_qmix.select_action(obs)
+        obs, _, done, _, info = seq_env.step(action)
+        recs = info["recommended"]
+    return recs[:k], info.get("episode_reward", 0.0), info.get("reward_components", {})
+
+
+def candidate_hit_diag(
+    seq_env,
+    action_fn,
+    watched: list[int],
+    exclude: set[int],
+    relevant: set[int],
+    k: int,
+    seed: int | None = None,
+) -> dict:
+    """Run one sequential episode and track whether relevant items appear in
+    the candidate slate at each step, before the agent acts.
+
+    action_fn: callable(obs) -> int
+
+    Returns dict with:
+        candidate_hit_rate   -- fraction of steps where >=1 relevant item was in the slate
+        candidate_recall     -- fraction of relevant items that appeared in any slate
+        steps_with_hit       -- raw count of steps with >=1 relevant candidate
+        total_steps          -- K steps taken
+        relevant_seen        -- number of distinct relevant items that appeared in any slate
+        n_relevant           -- total relevant items for this user
+    """
+    obs, _ = seq_env.reset(seed=seed, options={"watched": watched, "exclude": list(exclude)})
+    recs: list[int] = []
+    done = False
+    steps_with_hit = 0
+    total_steps = 0
+    relevant_seen: set[int] = set()
+
+    while not done and len(recs) < k:
+        candidates = set(int(c) for c in seq_env._candidates)
+        hits = candidates & relevant
+        if hits:
+            steps_with_hit += 1
+            relevant_seen |= hits
+        total_steps += 1
+
+        action = action_fn(obs)
+        obs, _, done, _, info = seq_env.step(action)
+        recs = info.get("recommended", recs)
+
+    n_relevant = max(len(relevant), 1)
+    return {
+        "candidate_hit_rate": steps_with_hit / max(total_steps, 1),
+        "candidate_recall":   len(relevant_seen) / n_relevant,
+        "steps_with_hit":     steps_with_hit,
+        "total_steps":        total_steps,
+        "relevant_seen":      len(relevant_seen),
+        "n_relevant":         len(relevant),
+    }
+
+
+def static_episode_reward(recs: list[int], user_genre_pref: np.ndarray,
+                          genre_mat: np.ndarray, avg_ratings: np.ndarray,
+                          popularity: np.ndarray, embeds: np.ndarray):
+    """Compute mixed-reward episode stats for static models (SVD, popularity, random).
+    Returns (episode_reward, mean_components)."""
+    from mrec.env.reward import compute_list_reward
+    return compute_list_reward(recs, user_genre_pref, genre_mat, avg_ratings, popularity, embeds)
 
 
 # ------------------------------------------------------------------ MARL ensemble (Borda over personas)

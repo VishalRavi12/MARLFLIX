@@ -15,16 +15,16 @@ def header(name: str):
 if __name__ == "__main__":
     overall = time.time()
 
-    header("DQN (single-agent, 600 episodes)")
-    t_dqn(n_episodes=600, save_name="dqn", seed=42)
+    header("DQN (single-agent sequential, 800 episodes)")
+    t_dqn(n_episodes=800, save_name="dqn", seed=42)
 
     header("Independent MARL DQN (5 agents x 400 episodes)")
     t_indep(n_episodes=400, save_name="indep_marl", seed=42)
 
-    header("MAPPO (60 iters x 8 episodes/iter = 480 eps total)")
-    t_mappo(n_iters=60, episodes_per_iter=8, save_name="mappo", seed=42)
+    header("MAPPO (80 iters x 8 episodes/iter, sequential)")
+    t_mappo(n_iters=80, episodes_per_iter=8, save_name="mappo", seed=42)
 
-    header("QMIX (500 episodes)")
-    t_qmix(n_episodes=500, save_name="qmix", seed=42)
+    header("QMIX (2000 episodes, sequential)")
+    t_qmix(n_episodes=2000, save_name="qmix", seed=42)
 
     print(f"\nTOTAL training time: {(time.time()-overall)/60:.1f} min")

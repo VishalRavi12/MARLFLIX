@@ -88,13 +88,13 @@ class QMIX:
         state_dim: int,
         n_actions: int,
         agent_names: list[str],
-        lr: float = 5e-4,
+        lr: float = 1e-4,
         gamma: float = 0.99,
         eps_start: float = 1.0,
         eps_end: float = 0.05,
         eps_decay_steps: int = 1500,
         target_update: int = 200,
-        buffer_size: int = 5000,
+        buffer_size: int = 10000,
         batch_size: int = 32,
         embed_dim: int = 64,
         hidden: int = 256,
@@ -154,7 +154,7 @@ class QMIX:
 
     # ----------------------------------------------------------------- update
     def update(self) -> dict | None:
-        if len(self.buffer) < self.batch_size:
+        if len(self.buffer) < 100:
             return None
         batch = random.sample(self.buffer, self.batch_size)
         max_T = max(len(ep.obs) for ep in batch)
@@ -219,7 +219,7 @@ class QMIX:
         loss = (td * mask_t).sum() / mask_t.sum().clamp(min=1.0)
         self.opt.zero_grad()
         loss.backward()
-        nn.utils.clip_grad_norm_(list(self.q.parameters()) + list(self.mix.parameters()), 5.0)
+        nn.utils.clip_grad_norm_(list(self.q.parameters()) + list(self.mix.parameters()), 1.0)
         self.opt.step()
 
         self.train_steps += 1
