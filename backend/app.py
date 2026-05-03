@@ -30,10 +30,10 @@ from mrec.config import MODELS_DIR
 from mrec.data.embeddings import load_embeddings
 from mrec.data.ingest import load_processed
 from mrec.data.tmdb import load_tmdb
-from mrec.env.movie_env import MovieRecEnv
-from mrec.env.multiagent_env import MultiAgentMovieEnv
-from mrec.env.personas import PERSONAS, make_persona_set
-from mrec.eval.runner import dqn_recs, mappo_recs, qmix_recs, svd_recs
+from mrec.env.rec_env import SequentialRecEnv
+from mrec.env.multi_rec_env import MultiAgentSeqRecEnv
+from mrec.env.personas import PERSONAS, make_seq_persona_set
+from mrec.eval.runner import dqn_seq_recs, mappo_seq_recs, qmix_seq_recs, svd_recs
 
 app = FastAPI(title="MARL Movie Recommender", version="0.1.0")
 app.add_middleware(
@@ -108,10 +108,11 @@ def boot():
     State.movies_meta = movies
 
     # Build env scaffolds for scoring
-    State.env = MovieRecEnv(State.proc, movie_embeddings=State.embeds, pool="deep")
-    State.marl_env = MultiAgentMovieEnv(
+    persona_names = ["explorer", "loyalist", "follower", "niche_hunter", "mood_switcher"]
+    State.env = SequentialRecEnv(State.proc, movie_embeddings=State.embeds, pool="deep")
+    State.marl_env = MultiAgentSeqRecEnv(
         State.proc, State.embeds,
-        make_persona_set(["explorer", "loyalist", "follower", "niche_hunter", "mood_switcher"]),
+        make_seq_persona_set(persona_names),
         pool="deep",
     )
 
@@ -153,53 +154,22 @@ def boot():
 
 
 def _build_persona_vectors() -> dict[str, np.ndarray]:
-    """For each persona, average the embeddings of movies that persona-as-scorer
-    ranks in its top-100. This gives us a 'taste vector' per persona for routing."""
-    if State.mappo is None:
-        # fallback: use seed movies the persona reward function would prefer
-        out: dict[str, np.ndarray] = {}
-        embeds = State.embeds
-        meta = State.movies_meta
-        for name in ["explorer", "loyalist", "follower", "niche_hunter", "mood_switcher"]:
-            if name == "explorer":
-                idx = meta.index[:100]
-            elif name == "loyalist":
-                idx = meta.sort_values("avg_rating", ascending=False).index[:100]
-            elif name == "follower":
-                idx = meta.sort_values("avg_rating", ascending=False).index[:100]
-            elif name == "niche_hunter":
-                idx = meta.sort_values("n_ratings").index[:100]
-            else:
-                idx = meta.sample(100, random_state=42).index
-            v = embeds[np.asarray(idx)].mean(axis=0)
-            n = float(np.linalg.norm(v))
-            out[name] = (v / n) if n > 0 else v
-        return out
-
-    import torch
+    """Per-persona taste vectors used for onboarding routing."""
     out: dict[str, np.ndarray] = {}
-    n = State.env.n_movies
-    pool = State.env.pool_idx
-    genre_mat = State.env.genre_mat[pool]
-    history = np.zeros((n, State.env.embed_dim), dtype=np.float32)
-    scalars = np.zeros((n, 6), dtype=np.float32)
-    scalars[:, 3] = State.env.avg_ratings[pool] / 5.0
-    scalars[:, 4] = State.env.popularity[pool]
-    social = np.zeros((n, 4), dtype=np.float32)
-    obs = np.concatenate(
-        [np.zeros((n, State.env.n_genres), dtype=np.float32), genre_mat, history, scalars, social], axis=1
-    ).astype(np.float32)
-    for name in State.mappo.agent_names:
-        pid = State.mappo.persona_to_idx[name]
-        oh = torch.zeros(n, len(State.mappo.agent_names), device=State.mappo.device)
-        oh[:, pid] = 1.0
-        with torch.no_grad():
-            logits = State.mappo.actor(torch.as_tensor(obs, device=State.mappo.device), oh).cpu().numpy()
-        watch_score = logits[:, 0] + 0.5 * logits[:, 2]
-        top = np.argsort(-watch_score)[:100]
-        v = State.embeds[pool[top]].mean(axis=0)
-        nrm = float(np.linalg.norm(v))
-        out[name] = (v / nrm) if nrm > 0 else v
+    embeds = State.embeds
+    meta = State.movies_meta
+    for name in ["explorer", "loyalist", "follower", "niche_hunter", "mood_switcher"]:
+        if name == "explorer":
+            idx = meta.index[:100]
+        elif name in ("loyalist", "follower"):
+            idx = meta.sort_values("avg_rating", ascending=False).index[:100]
+        elif name == "niche_hunter":
+            idx = meta.sort_values("n_ratings").index[:100]
+        else:
+            idx = meta.sample(100, random_state=42).index
+        v = embeds[np.asarray(idx)].mean(axis=0)
+        n = float(np.linalg.norm(v))
+        out[name] = (v / n) if n > 0 else v
     return out
 
 
@@ -283,20 +253,20 @@ def _ensemble_scores(watched_idx: list[int], k: int):
     """Run all available scorers and combine via Borda."""
     import numpy as np
     exclude = set(int(x) for x in watched_idx)
-    pool = State.env.pool_idx
     rec_lists: list[list[int]] = []
     contributions: dict[str, list[int]] = {}
 
+    State.env.K = k  # generate k recommendations per episode
     if State.dqn is not None:
-        recs = dqn_recs(State.env, State.dqn, State.embeds, watched_idx, exclude, k)
+        recs, _, _ = dqn_seq_recs(State.env, State.dqn, watched_idx, exclude, k)
         rec_lists.append(recs); contributions["dqn"] = recs
     if State.mappo is not None:
         for name in State.mappo.agent_names:
-            recs = mappo_recs(State.marl_env, State.mappo, State.embeds, watched_idx, name, exclude, k)
+            recs, _, _ = mappo_seq_recs(State.env, State.mappo, watched_idx, name, exclude, k)
             rec_lists.append(recs); contributions[f"mappo:{name}"] = recs
     if State.qmix is not None:
         for name in State.qmix.agent_names:
-            recs = qmix_recs(State.marl_env, State.qmix, State.embeds, watched_idx, name, exclude, k)
+            recs, _, _ = qmix_seq_recs(State.env, State.qmix, watched_idx, name, exclude, k)
             rec_lists.append(recs); contributions[f"qmix:{name}"] = recs
 
     # SVD always available
@@ -341,13 +311,16 @@ def recommend(req: RecommendReq):
             scores[list(exclude)] = -1e9
             recs = np.argsort(-scores)[: req.k].tolist()
     elif req.model == "dqn" and State.dqn is not None:
-        recs = dqn_recs(State.env, State.dqn, State.embeds, req.watched_idx, exclude, req.k)
+        State.env.K = req.k
+        recs, _, _ = dqn_seq_recs(State.env, State.dqn, req.watched_idx, exclude, req.k)
     elif req.model == "mappo" and State.mappo is not None:
         persona = req.persona or State.mappo.agent_names[0]
-        recs = mappo_recs(State.marl_env, State.mappo, State.embeds, req.watched_idx, persona, exclude, req.k)
+        State.env.K = req.k
+        recs, _, _ = mappo_seq_recs(State.env, State.mappo, req.watched_idx, persona, exclude, req.k)
     elif req.model == "qmix" and State.qmix is not None:
         persona = req.persona or State.qmix.agent_names[0]
-        recs = qmix_recs(State.marl_env, State.qmix, State.embeds, req.watched_idx, persona, exclude, req.k)
+        State.env.K = req.k
+        recs, _, _ = qmix_seq_recs(State.env, State.qmix, req.watched_idx, persona, exclude, req.k)
     elif req.model == "ensemble":
         recs, contribs = _ensemble_scores(req.watched_idx, req.k)
     else:
@@ -369,9 +342,10 @@ def explain(req: ExplainReq):
     """Return the per-agent score contributing to a specific movie suggestion."""
     out = {"target": _movie_payload(int(req.target_idx)), "agents": []}
     exclude = set(int(x) for x in req.watched_idx)
+    State.env.K = 100
     if State.mappo is not None:
         for name in State.mappo.agent_names:
-            recs = mappo_recs(State.marl_env, State.mappo, State.embeds, req.watched_idx, name, exclude, 100)
+            recs, _, _ = mappo_seq_recs(State.env, State.mappo, req.watched_idx, name, exclude, 100)
             try:
                 rank = recs.index(int(req.target_idx)) + 1
             except ValueError:
@@ -379,14 +353,14 @@ def explain(req: ExplainReq):
             out["agents"].append({"persona": name, "rank": rank})
     if State.qmix is not None:
         for name in State.qmix.agent_names:
-            recs = qmix_recs(State.marl_env, State.qmix, State.embeds, req.watched_idx, name, exclude, 100)
+            recs, _, _ = qmix_seq_recs(State.env, State.qmix, req.watched_idx, name, exclude, 100)
             try:
                 rank = recs.index(int(req.target_idx)) + 1
             except ValueError:
                 rank = None
             out["agents"].append({"persona": f"qmix-{name}", "rank": rank})
     if State.dqn is not None:
-        recs = dqn_recs(State.env, State.dqn, State.embeds, req.watched_idx, exclude, 100)
+        recs, _, _ = dqn_seq_recs(State.env, State.dqn, req.watched_idx, exclude, 100)
         try:
             rank = recs.index(int(req.target_idx)) + 1
         except ValueError:
