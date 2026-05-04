@@ -30,11 +30,9 @@ from mrec.data.ingest import load_processed
 from mrec.eval.metrics import catalog_coverage, evaluate_user, novelty_score, long_tail_ratio, duplicate_rate
 from mrec.eval.runner import (
     borda_combine,
-    candidate_hit_diag,
     dqn_seq_recs,
     mappo_seq_recs,
     qmix_seq_recs,
-    role_qmix_seq_recs,
     popularity_recs,
     random_recs,
     svd_recs,
@@ -75,8 +73,6 @@ def main(max_users: int = 1500, k_values=(5, 10, 20), cold_start: bool = False,
     from mrec.agents.dqn import DQNAgent
     from mrec.agents.mappo import MAPPO
     from mrec.agents.qmix import QMIX
-    from mrec.agents.role_qmix import RoleQMIX
-    from mrec.env.personas import ROLE_AGENTS
 
     dqn = None
     if (MODELS_DIR / "dqn.pt").exists():
@@ -104,18 +100,6 @@ def main(max_users: int = 1500, k_values=(5, 10, 20), cold_start: bool = False,
         )
         qmix.load(str(MODELS_DIR / "qmix.pt"))
         qmix.eps = 0.0
-
-    role_qmix = None
-    if (MODELS_DIR / "role_qmix.pt").exists():
-        role_names = list(ROLE_AGENTS.keys())
-        role_qmix = RoleQMIX(
-            obs_dim=seq_env.obs_dim,
-            state_dim=seq_env.obs_dim * len(role_names),
-            n_actions=seq_env.action_space.n,
-            role_names=role_names,
-        )
-        role_qmix.load(str(MODELS_DIR / "role_qmix.pt"))
-        role_qmix.eps = 0.0
 
     rng = np.random.default_rng(0)
     K_MAX = max(k_values)
@@ -191,12 +175,6 @@ def main(max_users: int = 1500, k_values=(5, 10, 20), cold_start: bool = False,
             per_model_ep_reward["qmix:ensemble"] = ep_r
             per_model_components["qmix:ensemble"] = comps
 
-        if role_qmix is not None:
-            recs, ep_r, comps = role_qmix_seq_recs(seq_env, role_qmix, watched, exclude, K_MAX)
-            per_model_recs["role_qmix"] = recs
-            per_model_ep_reward["role_qmix"] = ep_r
-            per_model_components["role_qmix"] = comps
-
         # --- score all models ---
         for model_name, recs in per_model_recs.items():
             coverage_per_model.setdefault(model_name, []).append(recs)
@@ -219,42 +197,6 @@ def main(max_users: int = 1500, k_values=(5, 10, 20), cold_start: bool = False,
 
         if (ui + 1) % 100 == 0:
             print(f"  {ui+1}/{len(users)} users scored")
-
-    # --- candidate exposure diagnostic (role_qmix) ---
-    if role_qmix is not None:
-        print("running candidate-exposure diagnostic for role_qmix …")
-        diag_rows = []
-        for ui, u in enumerate(users):
-            watched  = list(u["watched"])
-            relevant = set(u["relevant"])
-            exclude  = set(watched)
-            user_seed = int(abs(hash(str(u["user_id"]))) % (2 ** 30))
-            diag = candidate_hit_diag(
-                seq_env,
-                action_fn=role_qmix.select_action,
-                watched=watched,
-                exclude=exclude,
-                relevant=relevant,
-                k=K_MAX,
-                seed=user_seed,
-            )
-            diag["user_id"] = u["user_id"]
-            diag_rows.append(diag)
-            if (ui + 1) % 100 == 0:
-                print(f"  diag {ui+1}/{len(users)}")
-
-        diag_df = pd.DataFrame(diag_rows)
-        diag_path = ARTIFACTS_DIR / f"candidate_diag{suffix}.csv"
-        diag_df.to_csv(diag_path, index=False)
-        print(f"\n=== candidate exposure diagnostic (role_qmix, slate_size={seq_env.n_candidates}) ===")
-        print(f"  candidate_hit_rate  (mean): {diag_df['candidate_hit_rate'].mean():.4f}  "
-              f"(fraction of steps where >=1 relevant item in slate)")
-        print(f"  candidate_recall    (mean): {diag_df['candidate_recall'].mean():.4f}  "
-              f"(fraction of relevant items seen in any slate)")
-        print(f"  users with any hit        : "
-              f"{(diag_df['steps_with_hit'] > 0).mean():.4f}  "
-              f"(fraction of users where relevant item appeared at all)")
-        print(f"  wrote -> {diag_path}")
 
     df = pd.DataFrame(rows)
     long_path = ARTIFACTS_DIR / f"eval_long{suffix}.parquet"

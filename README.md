@@ -10,8 +10,6 @@ The full pipeline is end-to-end:
     catalog (WATCH / SKIP / RATE / EXPLORE / REWATCH);
   * five **personas** with distinct reward shaping (Genre Explorer, Actor
     Loyalist, Rating Follower, Hidden-Gem Hunter, Mood Switcher);
-  * tabular RL (Q-Learning / SARSA on a top-200 subset) — kept for the
-    pedagogical baseline;
   * **DQN** with double-Q updates on the 5 K-movie deep pool;
   * **Independent multi-agent DQN** — the no-coordination baseline;
   * **MAPPO** with a *centralized critic* and parameter-sharing actors;
@@ -79,7 +77,7 @@ mrec/                  reusable python package
 backend/               FastAPI app with /recommend /explain /onboarding
 frontend/              Next.js 14 + Tailwind + Framer Motion (Netflix-style)
 scripts/               numbered driver scripts (download → train → eval → figures)
-notebooks/             original checkpoint notebooks (Q-Learning/SARSA/DQN/MARL)
+notebooks/             original checkpoint notebooks (DQN/MARL)
 data/                  raw + processed (gitignored)
 artifacts/             figures, training logs, eval tables
 models/                trained weights
@@ -89,10 +87,9 @@ models/                trained weights
 
 | Method                | Paper                  | Centralization | Parameter-sharing | Cooperation reward |
 |-----------------------|------------------------|----------------|-------------------|--------------------|
-| Q-Learning / SARSA    | classical              | —              | —                 | none               |
 | DQN (single-agent)    | Mnih+ 2015             | —              | —                 | —                  |
 | Independent-MARL DQN  | naive baseline         | none           | none              | off                |
-| **MAPPO**             | Yu+ 2022               | central critic | actors share weights | coverage + redundancy |
+| **MAPPO**             | Yu+ 2022               | central critic | per-persona actors (no sharing) | coverage + redundancy |
 | **QMIX**              | Rashid+ 2018           | mixing network | agents share weights | coverage + redundancy |
 
 The cooperation reward in `mrec/env/multiagent_env.py` adds:

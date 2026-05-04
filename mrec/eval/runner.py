@@ -217,20 +217,6 @@ def mappo_seq_recs(seq_env, mappo, watched: list[int], persona: str,
     return recs[:k], info.get("episode_reward", 0.0), info.get("reward_components", {})
 
 
-def role_qmix_seq_recs(seq_env, role_qmix, watched: list[int],
-                       exclude: set[int], k: int, seed: int | None = None):
-    """Run RoleQMIX joint Q_tot policy in the sequential env. Returns (recs, episode_reward, components)."""
-    obs, _ = seq_env.reset(seed=seed, options={"watched": watched, "exclude": list(exclude)})
-    recs: list[int] = []
-    info: dict = {}
-    done = False
-    while not done and len(recs) < k:
-        action = role_qmix.select_action(obs)
-        obs, _, done, _, info = seq_env.step(action)
-        recs = info["recommended"]
-    return recs[:k], info.get("episode_reward", 0.0), info.get("reward_components", {})
-
-
 def candidate_hit_diag(
     seq_env,
     action_fn,

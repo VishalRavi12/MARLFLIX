@@ -33,7 +33,7 @@ from mrec.data.tmdb import load_tmdb
 from mrec.env.rec_env import SequentialRecEnv
 from mrec.env.multi_rec_env import MultiAgentSeqRecEnv
 from mrec.env.personas import PERSONAS, make_seq_persona_set
-from mrec.eval.runner import dqn_seq_recs, mappo_seq_recs, qmix_seq_recs, svd_recs
+from mrec.eval.runner import dqn_seq_recs, mappo_seq_recs, qmix_seq_recs, svd_recs, borda_combine
 
 app = FastAPI(title="MARL Movie Recommender", version="0.1.0")
 app.add_middleware(
@@ -84,6 +84,68 @@ def _movie_payload(idx: int) -> dict:
     if "tmdb_rating" in row.index:
         rec["tmdb_rating"] = float(row.get("tmdb_rating") or 0.0)
     return rec
+
+
+def _clip01(x: float) -> float:
+    return float(np.clip(x, 0.0, 1.0))
+
+
+def _onboarding_scores(liked_idx: list[int]) -> list[dict[str, float]]:
+    """Heuristic persona routing from the selected warm-start movies.
+
+    This deliberately separates "loyalist" from "follower":
+      loyalist  -> concentrated taste / low diversity / decent quality
+      follower  -> mainstream popularity + high ratings
+    """
+    rows = State.movies_meta.iloc[np.asarray(liked_idx)]
+    embeds = State.embeds[np.asarray(liked_idx)]
+
+    # Genre concentration: high when the same few tags dominate the selected set.
+    genre_counts: dict[str, int] = {}
+    total_genre_tags = 0
+    for raw in rows["genres"].fillna(""):
+        for g in str(raw).split("|"):
+            if not g or g == "(no genres listed)":
+                continue
+            genre_counts[g] = genre_counts.get(g, 0) + 1
+            total_genre_tags += 1
+    genre_concentration = (
+        max(genre_counts.values()) / max(total_genre_tags, 1)
+        if genre_counts else 0.0
+    )
+
+    # Mainstream popularity: log-normalized ratings count against the full catalog.
+    all_nr = np.log1p(State.movies_meta["n_ratings"].fillna(0).to_numpy(dtype=np.float32))
+    liked_nr = np.log1p(rows["n_ratings"].fillna(0).to_numpy(dtype=np.float32))
+    pop_lo = float(all_nr.min())
+    pop_hi = float(all_nr.max())
+    popularity = float((liked_nr.mean() - pop_lo) / (pop_hi - pop_lo + 1e-8))
+    popularity = _clip01(popularity)
+
+    # Quality uses the existing MovieLens avg_rating signal.
+    ratings = rows["avg_rating"].fillna(State.movies_meta["avg_rating"].mean()).to_numpy(dtype=np.float32)
+    quality = _clip01(float((ratings.mean() - 2.5) / 2.0))
+
+    # Diversity from average pairwise cosine distance in embedding space.
+    diversity = 0.0
+    if len(embeds) > 1:
+        norms = np.linalg.norm(embeds, axis=1, keepdims=True)
+        normed = embeds / np.maximum(norms, 1e-8)
+        sims = normed @ normed.T
+        iu = np.triu_indices(len(normed), k=1)
+        diversity = float(np.mean(1.0 - sims[iu]))
+    diversity = _clip01(diversity)
+
+    scores = {
+        "explorer": 0.50 * diversity + 0.30 * (1.0 - genre_concentration) + 0.20 * (1.0 - popularity),
+        "loyalist": 0.55 * genre_concentration + 0.30 * quality + 0.15 * (1.0 - diversity),
+        "follower": 0.50 * popularity + 0.35 * quality + 0.15 * (1.0 - genre_concentration),
+        "niche_hunter": 0.60 * (1.0 - popularity) + 0.25 * quality + 0.15 * diversity,
+        "mood_switcher": 0.60 * diversity + 0.25 * (1.0 - genre_concentration) + 0.15 * quality,
+    }
+    out = [{"persona": name, "similarity": round(_clip01(score), 4)} for name, score in scores.items()]
+    out.sort(key=lambda s: -s["similarity"])
+    return out
 
 
 @app.on_event("startup")
@@ -212,8 +274,20 @@ def personas():
 
 
 @app.get("/api/movies/popular")
-def popular(limit: int = Query(24, ge=1, le=100)):
-    df = State.movies_meta.sort_values("n_ratings", ascending=False).head(limit)
+def popular(
+    limit: int = Query(24, ge=1, le=100),
+    sample_from: int = Query(400, ge=1, le=5000),
+):
+    """Return a rotating sample from the popular catalog.
+
+    The onboarding screen should not pin users to the exact same top-N movies
+    on every refresh, so we sample from a larger popularity-ranked window.
+    """
+    ranked = State.movies_meta.sort_values("n_ratings", ascending=False).head(max(limit, sample_from))
+    if len(ranked) <= limit:
+        df = ranked
+    else:
+        df = ranked.sample(n=limit)
     return [_movie_payload(i) for i in df["idx"].astype(int)]
 
 
@@ -237,15 +311,7 @@ def movie(idx: int):
 def onboarding(req: OnboardingReq):
     if not req.liked_idx:
         raise HTTPException(400, "liked_idx empty")
-    user_vec = State.embeds[np.asarray(req.liked_idx)].mean(axis=0)
-    n = float(np.linalg.norm(user_vec))
-    user_vec = (user_vec / n) if n > 0 else user_vec
-    sims = []
-    for name, v in State.persona_vectors.items():
-        nv = float(np.linalg.norm(v))
-        sim = float(np.dot(user_vec, v) / ((np.linalg.norm(user_vec) + 1e-8) * (nv + 1e-8)))
-        sims.append({"persona": name, "similarity": sim})
-    sims.sort(key=lambda s: -s["similarity"])
+    sims = _onboarding_scores(req.liked_idx)
     return {"matches": sims, "primary": sims[0]["persona"]}
 
 
@@ -314,24 +380,41 @@ def recommend(req: RecommendReq):
         State.env.K = req.k
         recs, _, _ = dqn_seq_recs(State.env, State.dqn, req.watched_idx, exclude, req.k)
     elif req.model == "mappo" and State.mappo is not None:
-        persona = req.persona or State.mappo.agent_names[0]
         State.env.K = req.k
-        recs, _, _ = mappo_seq_recs(State.env, State.mappo, req.watched_idx, persona, exclude, req.k)
+        n_items = len(State.movies_meta)
+        persona_lists = []
+        for name in State.mappo.agent_names:
+            pl, _, _ = mappo_seq_recs(State.env, State.mappo, req.watched_idx, name, exclude, req.k)
+            persona_lists.append(pl)
+        recs = borda_combine(persona_lists, req.k, n_items, exclude)
     elif req.model == "qmix" and State.qmix is not None:
-        persona = req.persona or State.qmix.agent_names[0]
         State.env.K = req.k
-        recs, _, _ = qmix_seq_recs(State.env, State.qmix, req.watched_idx, persona, exclude, req.k)
+        n_items = len(State.movies_meta)
+        persona_lists = []
+        for name in State.qmix.agent_names:
+            pl, _, _ = qmix_seq_recs(State.env, State.qmix, req.watched_idx, name, exclude, req.k)
+            persona_lists.append(pl)
+        recs = borda_combine(persona_lists, req.k, n_items, exclude)
     elif req.model == "ensemble":
         recs, contribs = _ensemble_scores(req.watched_idx, req.k)
     else:
         raise HTTPException(400, f"unsupported model={req.model}")
 
+    model_label = {
+        "svd": "SVD · matrix factorization",
+        "dqn": "DQN · single-agent RL",
+        "mappo": "MAPPO · 5-persona team ensemble",
+        "qmix": "QMIX · 5-persona team ensemble",
+        "ensemble": "Ensemble · all agents",
+    }.get(req.model, req.model)
+
     return {
         "model": req.model,
         "persona": req.persona,
+        "model_label": model_label,
         "rows": [
-            {"row": "Top picks for you",         "movies": [_movie_payload(i) for i in recs[:12]]},
-            {"row": "More you might like",        "movies": [_movie_payload(i) for i in recs[12: req.k]]},
+            {"row": "Top picks for you",  "movies": [_movie_payload(i) for i in recs[:12]]},
+            {"row": "More you might like", "movies": [_movie_payload(i) for i in recs[12: req.k]]},
         ],
         "contributions": {k: [_movie_payload(i) for i in v[:6]] for k, v in contribs.items()} if contribs else {},
     }

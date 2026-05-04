@@ -5,7 +5,6 @@ Models:
     DQN (single-agent RL)
     MAPPO (multi-agent RL, persona-based)
     QMIX (multi-agent RL, persona-based)
-    RoleQMIX (multi-agent RL, role-based — main MARL contribution)
 
 Usage
 -----
@@ -53,7 +52,6 @@ from mrec.eval.runner import (
     dqn_seq_recs,
     mappo_seq_recs,
     qmix_seq_recs,
-    role_qmix_seq_recs,
     popularity_recs,
     random_recs,
     svd_recs,
@@ -85,12 +83,6 @@ def _train_qmix(n_episodes: int, seed: int):
     train(n_episodes=n_episodes, save_name="qmix", seed=seed)
 
 
-def _train_role_qmix(n_episodes: int, seed: int):
-    from mrec.training.train_role_qmix import train
-    print(f"\n{'='*60}\nRoleQMIX  ({n_episodes} episodes)\n{'='*60}")
-    train(n_episodes=n_episodes, save_name="role_qmix", seed=seed)
-
-
 # ─────────────────────────────────────────── evaluation
 
 def evaluate(max_users: int, seed: int, k_values=(5, 10, 20)) -> pd.DataFrame:
@@ -115,9 +107,8 @@ def evaluate(max_users: int, seed: int, k_values=(5, 10, 20)) -> pd.DataFrame:
     from mrec.agents.dqn import DQNAgent
     from mrec.agents.mappo import MAPPO
     from mrec.agents.qmix import QMIX
-    from mrec.agents.role_qmix import RoleQMIX
 
-    dqn = mappo = qmix = role_qmix = None
+    dqn = mappo = qmix = None
 
     if (MODELS_DIR / "dqn.pt").exists():
         dqn = DQNAgent(obs_dim=seq_env.obs_dim, n_actions=seq_env.action_space.n)
@@ -145,19 +136,6 @@ def evaluate(max_users: int, seed: int, k_values=(5, 10, 20)) -> pd.DataFrame:
         qmix.load(str(MODELS_DIR / "qmix.pt"))
         qmix.eps = 0.0
         print("loaded qmix.pt")
-
-    from mrec.env.personas import ROLE_AGENTS
-    role_names = list(ROLE_AGENTS.keys())
-    if (MODELS_DIR / "role_qmix.pt").exists():
-        role_qmix = RoleQMIX(
-            obs_dim=seq_env.obs_dim,
-            state_dim=seq_env.obs_dim * len(role_names),
-            n_actions=seq_env.action_space.n,
-            role_names=role_names,
-        )
-        role_qmix.load(str(MODELS_DIR / "role_qmix.pt"))
-        role_qmix.eps = 0.0
-        print("loaded role_qmix.pt")
 
     rng = np.random.default_rng(seed)
     K_MAX = max(k_values)
@@ -225,13 +203,6 @@ def evaluate(max_users: int, seed: int, k_values=(5, 10, 20)) -> pd.DataFrame:
             per_model_ep_reward["qmix"] = ep_r
             per_model_components["qmix"] = comps
 
-        if role_qmix is not None:
-            recs, ep_r, comps = role_qmix_seq_recs(seq_env, role_qmix, watched, exclude, K_MAX,
-                                                    seed=user_seed)
-            per_model_recs["role_qmix"] = recs
-            per_model_ep_reward["role_qmix"] = ep_r
-            per_model_components["role_qmix"] = comps
-
         for model_name, recs in per_model_recs.items():
             coverage_per_model.setdefault(model_name, []).append(recs)
             ga = genre_alignment(recs[:K_MAX], user_gpref, genre_mat)
@@ -256,7 +227,7 @@ def evaluate(max_users: int, seed: int, k_values=(5, 10, 20)) -> pd.DataFrame:
     pd.DataFrame(reward_rows).to_csv(ARTIFACTS_DIR / "reward_components.csv", index=False)
 
     K = 10
-    CORE_MODELS = ["random", "popularity", "svd", "dqn", "mappo", "qmix", "role_qmix"]
+    CORE_MODELS = ["random", "popularity", "svd", "dqn", "mappo", "qmix"]
     df_k = df[(df["k"] == K) & df["model"].isin(CORE_MODELS)]
 
     summary = (
@@ -323,14 +294,6 @@ def _load_qmix_ckpt(path, seq_env, persona_names):
     return m
 
 
-def _load_role_qmix_ckpt(path, seq_env, role_names):
-    from mrec.agents.role_qmix import RoleQMIX
-    m = RoleQMIX(obs_dim=seq_env.obs_dim, state_dim=seq_env.obs_dim * len(role_names),
-                 n_actions=seq_env.action_space.n, role_names=role_names)
-    m.load(str(path)); m.eps = 0.0
-    return m
-
-
 def collect_checkpoint_curves(
     seq_env: SequentialRecEnv,
     proc: dict,
@@ -347,9 +310,7 @@ def collect_checkpoint_curves(
     if not ckpt_dir.exists():
         return {}
 
-    from mrec.env.personas import ROLE_AGENTS
     persona_names = ["explorer", "loyalist", "follower", "niche_hunter", "mood_switcher"]
-    role_names = list(ROLE_AGENTS.keys())
 
     popularity = (proc["movies"]["n_ratings"].to_numpy()
                   / proc["movies"]["n_ratings"].max()).astype(np.float32)
@@ -366,7 +327,6 @@ def collect_checkpoint_curves(
     model_specs = [
         ("dqn",       "dqn",       lambda p: _load_dqn_ckpt(p, seq_env),        "ep"),
         ("qmix",      "qmix",      lambda p: _load_qmix_ckpt(p, seq_env, persona_names), "ep"),
-        ("role_qmix", "role_qmix", lambda p: _load_role_qmix_ckpt(p, seq_env, role_names), "ep"),
     ]
 
     for model_key, save_name, loader_fn, suffix in model_specs:
@@ -395,11 +355,9 @@ def collect_checkpoint_curves(
                 try:
                     if model_key == "dqn":
                         recs, _, _ = dqn_seq_recs(seq_env, model, watched, exclude, 10)
-                    elif model_key == "qmix":
+                    else:
                         recs, _, _ = qmix_seq_recs(seq_env, model, watched,
                                                     persona_names[0], exclude, 10)
-                    else:
-                        recs, _, _ = role_qmix_seq_recs(seq_env, model, watched, exclude, 10)
                 except Exception:
                     continue
                 m = evaluate_user(recs, relevant, embeds, popularity, k=10)
@@ -448,14 +406,13 @@ def make_plots(summary: pd.DataFrame, ckpt_curves: dict | None = None):
     COLORS = {
         "random": "#9E9E9E", "popularity": "#795548", "svd": "#2196F3",
         "dqn": "#FF9800", "mappo": "#E91E63", "qmix": "#9C27B0",
-        "role_qmix": "#4CAF50",
     }
     LABELS = {
         "random": "Random", "popularity": "Popularity", "svd": "SVD",
-        "dqn": "DQN", "mappo": "MAPPO", "qmix": "QMIX", "role_qmix": "RoleQMIX",
+        "dqn": "DQN", "mappo": "MAPPO", "qmix": "QMIX",
     }
 
-    models = [m for m in ["random", "popularity", "svd", "dqn", "mappo", "qmix", "role_qmix"]
+    models = [m for m in ["random", "popularity", "svd", "dqn", "mappo", "qmix"]
               if m in summary["model"].values]
     colors = [COLORS[m] for m in models]
     labels = [LABELS[m] for m in models]
@@ -473,7 +430,6 @@ def make_plots(summary: pd.DataFrame, ckpt_curves: dict | None = None):
     train_specs = [
         ("dqn_train.json",       "rewards",     "DQN",      "#FF9800"),
         ("qmix_train.json",      "team_reward", "QMIX",     "#9C27B0"),
-        ("role_qmix_train.json", "team_reward", "RoleQMIX", "#4CAF50"),
         ("mappo_train.json",     "team_reward", "MAPPO",    "#E91E63"),
     ]
     available = [(p, k, lbl, c) for p, k, lbl, c in train_specs
@@ -513,7 +469,6 @@ def make_plots(summary: pd.DataFrame, ckpt_curves: dict | None = None):
     div_specs = [
         ("dqn_train.json",       "DQN",      "#FF9800"),
         ("qmix_train.json",      "QMIX",     "#9C27B0"),
-        ("role_qmix_train.json", "RoleQMIX", "#4CAF50"),
         ("mappo_train.json",     "MAPPO",    "#E91E63"),
     ]
     div_available = [(p, lbl, c) for p, lbl, c in div_specs
@@ -545,7 +500,7 @@ def make_plots(summary: pd.DataFrame, ckpt_curves: dict | None = None):
         print("saved fig_training_diversity.png")
 
     # ── Figure 3: Hit@10 + NDCG@10 over checkpoints ──────────────────
-    rl_models_ckpt = [m for m in ["dqn", "qmix", "role_qmix"] if m in ckpt_curves]
+    rl_models_ckpt = [m for m in ["dqn", "qmix"] if m in ckpt_curves]
     if rl_models_ckpt:
         svd_hit  = float(sub.loc["svd", "hit"])   if "svd" in sub.index else None
         svd_ndcg = float(sub.loc["svd", "ndcg10"]) if "svd" in sub.index else None
@@ -706,32 +661,27 @@ def print_interpretation(summary: pd.DataFrame):
     svd_hit    = get("svd", "hit")
     dqn_hit    = get("dqn", "hit")
     qmix_hit   = get("qmix", "hit")
-    rqmix_hit  = get("role_qmix", "hit")
     mappo_hit  = get("mappo", "hit")
 
     svd_ep     = get("svd", "episode_reward")
     dqn_ep     = get("dqn", "episode_reward")
     qmix_ep    = get("qmix", "episode_reward")
-    rqmix_ep   = get("role_qmix", "episode_reward")
     mappo_ep   = get("mappo", "episode_reward")
 
-    rqmix_nov  = get("role_qmix", "novelty")
     qmix_nov   = get("qmix", "novelty")
     dqn_nov    = get("dqn", "novelty")
     svd_nov    = get("svd", "novelty")
 
-    rqmix_cov  = get("role_qmix", "coverage")
     qmix_cov   = get("qmix", "coverage")
     svd_cov    = get("svd", "coverage")
 
-    rqmix_ild  = get("role_qmix", "ild")
     qmix_ild   = get("qmix", "ild")
 
     def fmt(v):
         return f"{v:.4f}" if v is not None else "N/A"
 
     # determine best RL by hit@10
-    rl_hits = {m: get(m, "hit") for m in ["dqn", "mappo", "qmix", "role_qmix"]
+    rl_hits = {m: get(m, "hit") for m in ["dqn", "mappo", "qmix"]
                if get(m, "hit") is not None}
     best_rl_model = max(rl_hits, key=rl_hits.get) if rl_hits else None
     best_rl_hit   = rl_hits.get(best_rl_model)
@@ -771,28 +721,14 @@ Novelty, and Coverage.
     print("\nRL / MARL EVALUATION (Episode Reward, Diversity, Novelty, Coverage)")
     print("----------------------------------------------------------------------")
 
-    # RoleQMIX
-    if rqmix_ep is not None:
-        print(f"\nRoleQMIX (main MARL contribution):")
-        print(f"  Episode Reward : {fmt(rqmix_ep)}")
-        print(f"  Novelty        : {fmt(rqmix_nov)}")
-        print(f"  Coverage       : {fmt(rqmix_cov)}")
-        print(f"  ILD            : {fmt(rqmix_ild)}")
-        print(f"  Hit@10         : {fmt(rqmix_hit)}")
-
-        if qmix_ep is not None:
-            if rqmix_ep >= qmix_ep:
-                print(f"\n  RoleQMIX outperforms persona QMIX on episode reward "
-                      f"({fmt(rqmix_ep)} vs {fmt(qmix_ep)}).  Decomposing the "
-                      "team objective into explicit role utilities (relevance, "
-                      "diversity, novelty, quality) provides a cleaner learning "
-                      "signal and better credit assignment than persona shaping.")
-            else:
-                print(f"\n  RoleQMIX trails persona QMIX on episode reward "
-                      f"({fmt(rqmix_ep)} vs {fmt(qmix_ep)}).  Role decomposition "
-                      "is architecturally principled, but may need more training "
-                      "episodes since four separate Q-networks carry more "
-                      "parameters than a shared persona-conditioned network.")
+    # QMIX
+    if qmix_ep is not None:
+        print(f"\nQMIX (persona-conditioned MARL):")
+        print(f"  Episode Reward : {fmt(qmix_ep)}")
+        print(f"  Novelty        : {fmt(qmix_nov)}")
+        print(f"  Coverage       : {fmt(qmix_cov)}")
+        print(f"  ILD            : {fmt(qmix_ild)}")
+        print(f"  Hit@10         : {fmt(qmix_hit)}")
 
     # QMIX vs MAPPO
     if qmix_ep is not None and mappo_ep is not None:
@@ -819,15 +755,15 @@ Novelty, and Coverage.
 
     print("\nKEY CLAIMS (supported by numbers)")
     print("-----------------------------------")
-    if rqmix_nov is not None and svd_nov is not None and rqmix_nov > svd_nov:
-        print(f"✓ RoleQMIX achieves higher novelty ({fmt(rqmix_nov)}) than SVD "
+    if qmix_nov is not None and svd_nov is not None and qmix_nov > svd_nov:
+        print(f"✓ QMIX achieves higher novelty ({fmt(qmix_nov)}) than SVD "
               f"({fmt(svd_nov)}): RL actively discovers long-tail items.")
-    if rqmix_cov is not None and svd_cov is not None and rqmix_cov > svd_cov:
-        print(f"✓ RoleQMIX achieves higher catalog coverage ({fmt(rqmix_cov)}) "
-              f"than SVD ({fmt(svd_cov)}): multi-role agents explore the catalog "
-              "more broadly, reducing popularity bias.")
-    if rqmix_ep is not None and svd_ep is not None and rqmix_ep > svd_ep:
-        print(f"✓ RoleQMIX achieves higher episode reward ({fmt(rqmix_ep)}) "
+    if qmix_cov is not None and svd_cov is not None and qmix_cov > svd_cov:
+        print(f"✓ QMIX achieves higher catalog coverage ({fmt(qmix_cov)}) "
+              f"than SVD ({fmt(svd_cov)}): multi-agent persona policies explore "
+              "the catalog more broadly, reducing popularity bias.")
+    if qmix_ep is not None and svd_ep is not None and qmix_ep > svd_ep:
+        print(f"✓ QMIX achieves higher episode reward ({fmt(qmix_ep)}) "
               f"than SVD ({fmt(svd_ep)}): it optimises a richer multi-criteria "
               "objective beyond historical ratings.")
 
@@ -836,7 +772,7 @@ CONCLUSION
 ----------
 SVD remains the strongest model on recall-based accuracy metrics because
 it directly optimises latent-factor similarity to held-out ratings.
-RL/MARL agents — especially RoleQMIX — are the main methodological
+RL/MARL agents — DQN, MAPPO, and QMIX — are the main methodological
 contribution: they demonstrate that a sequential, multi-objective
 approach to recommendation produces higher episode rewards, better
 novelty, and broader catalog coverage than static CF.  These dimensions
@@ -857,7 +793,6 @@ def main():
     ap.add_argument("--dqn-episodes",   type=int, default=20000)
     ap.add_argument("--mappo-iters",    type=int, default=7500)
     ap.add_argument("--qmix-episodes",  type=int, default=60000)
-    ap.add_argument("--rqmix-episodes", type=int, default=60000)
     ap.add_argument("--users",  type=int, default=1500)
     ap.add_argument("--seed",   type=int, default=42)
     ap.add_argument("--skip-eval",  action="store_true", help="load existing results_table.csv")
@@ -895,11 +830,6 @@ def main():
         _train_qmix(args.qmix_episodes, args.seed)
     else:
         print("skipping QMIX training (qmix.pt exists)")
-
-    if _should_train("role_qmix"):
-        _train_role_qmix(args.rqmix_episodes, args.seed)
-    else:
-        print("skipping RoleQMIX training (role_qmix.pt exists)")
 
     # ── evaluation ───────────────────────────────────────────────────
     results_path = ARTIFACTS_DIR / "results_table.csv"
